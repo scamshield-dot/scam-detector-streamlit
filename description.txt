@@ -1,0 +1,2 @@
+# Scam Detector AI
+This is a Streamlit web app that detects scam messages using machine learning.

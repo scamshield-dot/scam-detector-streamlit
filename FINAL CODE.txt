@@ -1,0 +1,154 @@
+﻿# to run: cd C:\Users\Admin\Documents
+# streamlit run try1.py
+
+
+import pandas as pd
+import os
+import re
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, classification_report
+import streamlit as st
+import joblib
+from datetime import datetime
+
+
+# Paths
+DATA_PATH = "scam_data.csv"
+MODEL_PATH = "scam_model.pkl"
+VECTORIZER_PATH = "vectorizer.pkl"
+
+
+# Save new examples automatically
+
+
+def append_example_to_csv(path, phone, msg, label):
+    try:
+        new_row = {
+            "phone": phone,
+            "message": msg,
+            "label": label,
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }
+        df_new = pd.DataFrame([new_row])
+        df_new.to_csv(path, mode='a', header=not os.path.exists(path), index=False)
+    except PermissionError:
+        st.warning("⚠️ Cannot save to CSV. Close it if it is open elsewhere.")
+
+
+# Check if input text is valid
+
+
+def is_valid_text(text):
+    # Count words with at least 2 letters
+    words = re.findall(r'\b[a-zA-Z]{2,}\b', text)
+    return len(words) >= 2
+
+
+# Load data & train model
+
+
+@st.cache_resource
+def load_model():
+    df = pd.read_csv(DATA_PATH, on_bad_lines='skip')
+    X = df["message"].str.lower()
+    y = df["label"]
+
+
+    vectorizer = TfidfVectorizer(stop_words="english")
+    X_vec = vectorizer.fit_transform(X)
+
+
+    X_train, X_test, y_train, y_test = train_test_split(X_vec, y, test_size=0.2, random_state=42)
+
+
+    model = LogisticRegression()
+    model.fit(X_train, y_train)
+
+
+    # Save model + vectorizer
+    joblib.dump(model, MODEL_PATH)
+    joblib.dump(vectorizer, VECTORIZER_PATH)
+
+
+    accuracy = accuracy_score(y_test, model.predict(X_test))
+    report = classification_report(y_test, model.predict(X_test))
+
+
+    return model, vectorizer, accuracy, report
+
+
+# ================================
+# Highlight scam keywords
+# ================================
+def highlight_keywords(text):
+    scam_words = ["otp", "urgent", "bank", "lottery", "prize", "winner", "password", "account", "money", "click"]
+    for word in scam_words:
+        text = re.sub(fr"\b{word}\b", f"**:red[{word}]**", text, flags=re.IGNORECASE)
+    return text
+
+
+# ================================
+# Streamlit App
+st.title("📞 Scam Call & Message Detector")
+st.markdown("""
+Welcome! This tool helps you detect potential scam calls and messages.
+- **Enter the caller's number** (optional).
+- **Paste the message content** you received.
+- Click **Check Scam** to analyze.
+""")
+
+
+# Load model
+if os.path.exists(MODEL_PATH) and os.path.exists(VECTORIZER_PATH):
+    model = joblib.load(MODEL_PATH)
+    vectorizer = joblib.load(VECTORIZER_PATH)
+    accuracy, report = None, None
+else:
+    model, vectorizer, accuracy, report = load_model()
+
+
+# Show model performance if available
+if accuracy and report:
+    st.sidebar.header("📊 Model Performance")
+    st.sidebar.write(f"**Accuracy:** {accuracy:.2f}")
+    st.sidebar.text("Classification Report:\n" + report)
+
+
+# Input
+phone = st.text_input("Enter Caller Number")
+msg = st.text_area("Enter Message Content")
+
+
+# Button
+if st.button("Check Scam"):
+    if not msg.strip():
+        st.warning("⚠️ Please enter a message to check.")
+    elif not is_valid_text(msg):
+        st.warning("⚠️ Invalid message: too random or meaningless.")
+    else:
+        msg_vec = vectorizer.transform([msg.lower()])
+        prediction = model.predict(msg_vec)[0]
+        prob = model.predict_proba(msg_vec)[0][1]
+
+
+        # Save automatically
+        append_example_to_csv(DATA_PATH, phone or "", msg, int(prediction))
+
+
+        # Show result
+        if prediction == 1:
+            st.error(f"⚠️ Scam Detected! Caller: {phone}")
+        else:
+            st.success(f"✅ Safe Message. Caller: {phone}")
+
+
+        # Show probability
+        st.write("### Scam Probability")
+        st.progress(int(prob * 100))
+
+
+        # Highlight scam words
+        st.write("### Message Analysis")
+        st.markdown(highlight_keywords(msg))
